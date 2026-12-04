@@ -37,12 +37,44 @@ async fn main() -> Result<()> {
                 workspace::init_workspace_yaml(&cwd, pkg.as_ref(), false)?;
             }
         }
-        Commands::Create { kind, name } => {
+        Commands::Create { kind, name, extra } => {
             if kind.eq_ignore_ascii_case("monorepo") {
                 let target = name.unwrap_or_else(|| "sage-monorepo".to_string());
                 enterprise::create_monorepo_project(&cwd, &target)?;
             } else {
-                anyhow::bail!("Unknown create template '{}'. Try: `sage create monorepo <name>`", kind);
+                let npmrc_cfg = npmrc::NpmrcConfig::load(&cwd);
+                let client = registry::RegistryClient::with_npmrc(npmrc_cfg)?;
+
+                // Parse optional @version suffix from kind
+                let (pkg_base, version_suffix) = if let Some(at) = kind.find('@') {
+                    let (base, ver) = kind.split_at(at);
+                    (base.to_string(), ver.to_string())
+                } else {
+                    (kind.clone(), "@latest".to_string())
+                };
+
+                // Handle scoped create packages like @nuxt/cli, @angular/cli
+                // If kind starts with @, use as-is; otherwise prefix with create-
+                let create_pkg = if pkg_base.starts_with('@') {
+                    format!("{}{}", pkg_base, version_suffix)
+                } else {
+                    format!("create-{}{}", pkg_base, version_suffix)
+                };
+
+                let mut dlx_args: Vec<String> = Vec::new();
+                if let Some(n) = name {
+                    dlx_args.push(n);
+                }
+                dlx_args.extend(extra);
+
+                println!(
+                    "{} Running: sage dlx {} {}",
+                    "sage".green().bold(),
+                    create_pkg,
+                    dlx_args.join(" ")
+                );
+
+                enterprise::run_dlx(&create_pkg, &dlx_args, &client).await?;
             }
         }
         Commands::Build {
