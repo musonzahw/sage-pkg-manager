@@ -1,0 +1,13 @@
+node_modules/
+build/
+dist/
+coverage/
+backend/sage-rust/target/
+.sage/
+.aistudio/
+sage-report.sarif.json
+sage-sbom.cdx.json
+.DS_Store
+*.log
+.env*
+!.env.example

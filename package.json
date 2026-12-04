@@ -1,0 +1,13 @@
+{
+  "name": "sage-monorepo",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "frontend"
+  ],
+  "scripts": {
+    "dev": "cd frontend && pnpm run dev",
+    "build": "cd frontend && pnpm run build",
+    "release:bump": "node scripts/bump-version.mjs"
+  }
+}

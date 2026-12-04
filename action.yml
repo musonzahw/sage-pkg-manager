@@ -1,0 +1,228 @@
+name: 'Sage Supply-Chain Compliance Gate'
+description: 'Zero-config lockfile drift, default-deny install script, SPDX license, ECDSA/Sigstore provenance, CycloneDX SBOM, and SARIF 2.1.0 gate for npm, pnpm, yarn, bun, and sage projects.'
+author: 'musonzahw'
+branding:
+  icon: 'shield'
+  color: 'green'
+
+inputs:
+  version:
+    description: 'Sage CLI release tag to download (e.g. v0.1.0 or latest)'
+    required: false
+    default: 'latest'
+  repo:
+    description: 'GitHub repository hosting prebuilt Sage release archives'
+    required: false
+    default: 'musonzahw/sage'
+  lockfile-mode:
+    description: 'Lockfile format to inspect (auto, sage, pnpm, npm, yarn, bun)'
+    required: false
+    default: 'auto'
+  fail-on:
+    description: 'Minimum advisory severity to fail on (critical, high, moderate, low, none)'
+    required: false
+    default: 'high'
+  deny-licenses:
+    description: 'Comma-separated denied SPDX license identifiers'
+    required: false
+    default: 'GPL-2.0,GPL-3.0,AGPL-3.0'
+  offline:
+    description: 'Skip remote provenance & advisory queries (verify offline parity, scripts, licenses, and SHA-512 SRI)'
+    required: false
+    default: 'false'
+  allow-untrusted-scripts:
+    description: 'Allow preinstall/install/postinstall scripts not listed in trustedDependencies'
+    required: false
+    default: 'false'
+  no-frozen:
+    description: 'Skip strict package.json vs lockfile parity check'
+    required: false
+    default: 'false'
+  working-directory:
+    description: 'Project root directory containing package.json and lockfile'
+    required: false
+    default: '.'
+  sarif-file:
+    description: 'Output path for SARIF 2.1.0 report'
+    required: false
+    default: 'sage-report.sarif.json'
+  sbom-file:
+    description: 'Output path for CycloneDX 1.5 SBOM'
+    required: false
+    default: 'sage-sbom.cdx.json'
+
+outputs:
+  gate-passed:
+    description: 'Whether the Sage supply-chain compliance gate passed (true or false)'
+    value: ${{ steps.run-gate.outputs.gate-passed }}
+  sarif-file:
+    description: 'Resolved path to the generated SARIF 2.1.0 file'
+    value: ${{ steps.run-gate.outputs.sarif-file }}
+  sbom-file:
+    description: 'Resolved path to the generated CycloneDX 1.5 SBOM file'
+    value: ${{ steps.run-gate.outputs.sbom-file }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Install or resolve Sage CLI binary
+      id: setup-sage
+      shell: bash
+      env:
+        SAGE_VERSION: ${{ inputs.version }}
+        SAGE_REPO: ${{ inputs.repo }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        BIN_DIR="${RUNNER_TEMP}/sage-bin"
+        mkdir -p "${BIN_DIR}"
+
+        OS="$(uname -s)"
+        ARCH="$(uname -m)"
+        BIN_NAME="sage"
+        case "${OS}" in
+          Linux) OS_PART="linux" ;;
+          Darwin) OS_PART="darwin" ;;
+          MINGW*|MSYS*|CYGWIN*)
+            OS_PART="windows"
+            BIN_NAME="sage.exe"
+            ;;
+          *)
+            echo "Unsupported runner OS: ${OS}" >&2
+            exit 1
+            ;;
+        esac
+
+        case "${ARCH}" in
+          x86_64|amd64) ARCH_PART="x86_64" ;;
+          arm64|aarch64) ARCH_PART="aarch64" ;;
+          *)
+            echo "Unsupported architecture: ${ARCH}" >&2
+            exit 1
+            ;;
+        esac
+
+        if [ "${OS_PART}" = "windows" ]; then
+          ARCHIVE="sage-windows-x86_64.zip"
+        else
+          ARCHIVE="sage-${OS_PART}-${ARCH_PART}.tar.gz"
+        fi
+
+        if [ "${SAGE_VERSION}" = "latest" ]; then
+          BASE_URL="https://github.com/${SAGE_REPO}/releases/latest/download"
+        else
+          BASE_URL="https://github.com/${SAGE_REPO}/releases/download/${SAGE_VERSION}"
+        fi
+
+        TMP_DL="$(mktemp -d)"
+        trap 'rm -rf "${TMP_DL}"' EXIT
+
+        DOWNLOADED="false"
+        if curl -fsSL "${BASE_URL}/${ARCHIVE}" -o "${TMP_DL}/${ARCHIVE}" 2>/dev/null; then
+          if curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${TMP_DL}/SHA256SUMS.txt" 2>/dev/null; then
+            EXPECTED="$(grep -E "[[:space:]]${ARCHIVE}$" "${TMP_DL}/SHA256SUMS.txt" | awk '{print $1}' | head -n 1 || true)"
+            if [ -n "${EXPECTED}" ]; then
+              if command -v sha256sum >/dev/null 2>&1; then
+                ACTUAL="$(sha256sum "${TMP_DL}/${ARCHIVE}" | awk '{print $1}')"
+              elif command -v shasum >/dev/null 2>&1; then
+                ACTUAL="$(shasum -a 256 "${TMP_DL}/${ARCHIVE}" | awk '{print $1}')"
+              else
+                ACTUAL="$(openssl dgst -sha256 "${TMP_DL}/${ARCHIVE}" | awk '{print $NF}')"
+              fi
+              if [ "${ACTUAL}" != "${EXPECTED}" ]; then
+                echo "SHA-256 verification failed for ${ARCHIVE} (expected ${EXPECTED}, got ${ACTUAL})" >&2
+                exit 1
+              fi
+              echo "Verified SHA-256 checksum for ${ARCHIVE}"
+            fi
+          fi
+          if [ "${OS_PART}" = "windows" ]; then
+            unzip -q -o "${TMP_DL}/${ARCHIVE}" -d "${BIN_DIR}"
+          else
+            tar -xzf "${TMP_DL}/${ARCHIVE}" -C "${BIN_DIR}"
+            chmod +x "${BIN_DIR}/${BIN_NAME}"
+          fi
+          DOWNLOADED="true"
+        elif [ -f "${ACTION_PATH}/backend/sage-rust/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
+          echo "Prebuilt release ${ARCHIVE} unavailable; building Sage from local crate source..."
+          LOCK_FLAG=""
+          if [ -f "${ACTION_PATH}/backend/sage-rust/Cargo.lock" ]; then
+            LOCK_FLAG="--locked"
+          fi
+          cargo build ${LOCK_FLAG} --release --manifest-path "${ACTION_PATH}/backend/sage-rust/Cargo.toml"
+          cp "${ACTION_PATH}/backend/sage-rust/target/release/${BIN_NAME}" "${BIN_DIR}/${BIN_NAME}"
+          DOWNLOADED="true"
+        fi
+
+        if [ "${DOWNLOADED}" != "true" ] || [ ! -x "${BIN_DIR}/${BIN_NAME}" ]; then
+          echo "Unable to download ${ARCHIVE} or build local sage-rust binary." >&2
+          exit 1
+        fi
+
+        echo "${BIN_DIR}" >> "${GITHUB_PATH}"
+        echo "sage-bin=${BIN_DIR}/${BIN_NAME}" >> "${GITHUB_OUTPUT}"
+
+    - name: Run Sage Supply-Chain Gate
+      id: run-gate
+      shell: bash
+      env:
+        SAGE_BIN: ${{ steps.setup-sage.outputs.sage-bin }}
+        INPUT_LOCKFILE_MODE: ${{ inputs.lockfile-mode }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_DENY_LICENSES: ${{ inputs.deny-licenses }}
+        INPUT_OFFLINE: ${{ inputs.offline }}
+        INPUT_ALLOW_UNTRUSTED: ${{ inputs.allow-untrusted-scripts }}
+        INPUT_NO_FROZEN: ${{ inputs.no-frozen }}
+        INPUT_WORK_DIR: ${{ inputs.working-directory }}
+        INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
+        INPUT_SBOM_FILE: ${{ inputs.sbom-file }}
+      run: |
+        set -euo pipefail
+        ARGS=(gate --sarif --sbom --lockfile "${INPUT_LOCKFILE_MODE}" --fail-on "${INPUT_FAIL_ON}")
+
+        if [ -n "${INPUT_DENY_LICENSES}" ]; then
+          ARGS+=(--deny "${INPUT_DENY_LICENSES}")
+        fi
+        if [ "${INPUT_OFFLINE}" = "true" ]; then
+          ARGS+=(--offline)
+        fi
+        if [ "${INPUT_ALLOW_UNTRUSTED}" = "true" ]; then
+          ARGS+=(--allow-untrusted-scripts)
+        fi
+        if [ "${INPUT_NO_FROZEN}" = "true" ]; then
+          ARGS+=(--no-frozen)
+        fi
+
+        set +e
+        (cd "${INPUT_WORK_DIR}" && "${SAGE_BIN}" "${ARGS[@]}")
+        STATUS=$?
+        set -e
+
+        DEFAULT_SARIF="${INPUT_WORK_DIR}/sage-report.sarif.json"
+        DEFAULT_SBOM="${INPUT_WORK_DIR}/sage-sbom.cdx.json"
+
+        OUT_SARIF="${INPUT_SARIF_FILE}"
+        if [ -f "${DEFAULT_SARIF}" ] && [ "${OUT_SARIF}" != "sage-report.sarif.json" ]; then
+          mkdir -p "$(dirname "${OUT_SARIF}")"
+          cp "${DEFAULT_SARIF}" "${OUT_SARIF}"
+        elif [ -f "${DEFAULT_SARIF}" ]; then
+          OUT_SARIF="${DEFAULT_SARIF}"
+        fi
+
+        OUT_SBOM="${INPUT_SBOM_FILE}"
+        if [ -f "${DEFAULT_SBOM}" ] && [ "${OUT_SBOM}" != "sage-sbom.cdx.json" ]; then
+          mkdir -p "$(dirname "${OUT_SBOM}")"
+          cp "${DEFAULT_SBOM}" "${OUT_SBOM}"
+        elif [ -f "${DEFAULT_SBOM}" ]; then
+          OUT_SBOM="${DEFAULT_SBOM}"
+        fi
+
+        if [ "${STATUS}" -eq 0 ]; then
+          echo "gate-passed=true" >> "${GITHUB_OUTPUT}"
+        else
+          echo "gate-passed=false" >> "${GITHUB_OUTPUT}"
+        fi
+        echo "sarif-file=${OUT_SARIF}" >> "${GITHUB_OUTPUT}"
+        echo "sbom-file=${OUT_SBOM}" >> "${GITHUB_OUTPUT}"
+
+        exit "${STATUS}"

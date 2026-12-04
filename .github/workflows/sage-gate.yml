@@ -1,0 +1,72 @@
+name: Sage Supply-Chain Gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  compliance-gate:
+    name: Supply-Chain Gate & SARIF Upload
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend/sage-rust -> target
+
+      - name: Prepare gate target workspace
+        run: |
+          mkdir -p .sage-ci-target
+          cp frontend/package.json .sage-ci-target/package.json
+          if [ -f sage.lock ]; then
+            cp sage.lock .sage-ci-target/sage.lock
+          elif [ -f package-lock.json ]; then
+            cp package-lock.json .sage-ci-target/package-lock.json
+          elif [ -f pnpm-lock.yaml ]; then
+            cp pnpm-lock.yaml .sage-ci-target/pnpm-lock.yaml
+          elif [ -f yarn.lock ]; then
+            cp yarn.lock .sage-ci-target/yarn.lock
+          elif [ -f bun.lock ]; then
+            cp bun.lock .sage-ci-target/bun.lock
+          else
+            echo "No supported lockfile found (expected sage.lock, package-lock.json, pnpm-lock.yaml, yarn.lock, or bun.lock)." >&2
+            exit 1
+          fi
+          [ -f sage-workspace.yaml ] && cp sage-workspace.yaml .sage-ci-target/sage-workspace.yaml || true
+          [ -f pnpm-workspace.yaml ] && cp pnpm-workspace.yaml .sage-ci-target/pnpm-workspace.yaml || true
+          [ -f .npmrc ] && cp .npmrc .sage-ci-target/.npmrc || true
+
+      - name: Run Sage Supply-Chain Compliance Gate
+        id: gate
+        uses: ./
+        with:
+          lockfile-mode: 'auto'
+          fail-on: 'high'
+          deny-licenses: 'GPL-2.0,GPL-3.0,AGPL-3.0'
+          offline: 'true'
+          working-directory: '.sage-ci-target'
+          sarif-file: 'sage-report.sarif.json'
+          sbom-file: 'sage-sbom.cdx.json'
+
+      - name: Upload SARIF report to GitHub Code Scanning
+        if: always() && steps.gate.outputs.sarif-file != ''
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: ${{ steps.gate.outputs.sarif-file }}
+
+      - name: Upload CycloneDX SBOM artifact
+        if: always() && steps.gate.outputs.sbom-file != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: sage-sbom-cdx
+          path: ${{ steps.gate.outputs.sbom-file }}

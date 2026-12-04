@@ -1,0 +1,21 @@
+# sage-workspace.yaml — Sage Workspace & Supply-Chain Policy Configuration
+
+# Only packages explicitly listed here (or in package.json trustedDependencies)
+# are permitted to declare preinstall/install/postinstall lifecycle scripts.
+onlyBuiltDependencies:
+  - "@google/genai"
+  - esbuild
+  - fsevents
+  - protobufjs
+
+# Explicitly deny lifecycle scripts even if listed in trustedDependencies.
+neverBuiltDependencies: []
+
+# Peer dependency behavior & monorepo workspace protocol defaults.
+autoInstallPeers: true
+strictPeerDependencies: false
+linkWorkspacePackages: true
+saveWorkspaceProtocol: rolling
+
+# Optional supply-chain release cooldown in minutes (e.g. 1440 = 24 hours).
+minimumReleaseAge: 0

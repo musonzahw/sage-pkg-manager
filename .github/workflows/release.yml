@@ -1,0 +1,186 @@
+name: Release Sage CLI
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - 'v*'
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Test & Clippy (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend/sage-rust -> target
+      - name: Check formatting
+        working-directory: backend/sage-rust
+        run: cargo fmt --all -- --check
+      - name: Run Clippy
+        working-directory: backend/sage-rust
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Run unit tests
+        working-directory: backend/sage-rust
+        shell: bash
+        run: |
+          LOCK_FLAG=""
+          [ -f Cargo.lock ] && LOCK_FLAG="--locked"
+          cargo test ${LOCK_FLAG}
+      - name: Run E2E compatibility & CoW integration suite
+        working-directory: backend/sage-rust
+        shell: bash
+        run: |
+          LOCK_FLAG=""
+          [ -f Cargo.lock ] && LOCK_FLAG="--locked"
+          cargo test ${LOCK_FLAG} --test e2e_compat
+      - name: Smoke test sage bench, workspace policies, and sage gate across OS
+        working-directory: backend/sage-rust
+        shell: bash
+        run: |
+          LOCK_FLAG=""
+          [ -f Cargo.lock ] && LOCK_FLAG="--locked"
+          cargo run ${LOCK_FLAG} -- bench --compare --json > bench-smoke.json
+          node -e 'const fs=require("fs"), r=JSON.parse(fs.readFileSync("bench-smoke.json","utf8")); if(!Array.isArray(r.scenarios)||r.scenarios.length<8||r.scenarios.some(s=>!s.passed)){console.error(r);process.exit(1);} console.log("Verified",r.scenarios.length,"scenarios passed");'
+          SMOKE_DIR="$(mktemp -d)"
+          cat > "$SMOKE_DIR/package.json" <<'EOF'
+          {"name":"ci-smoke","version":"1.0.0","dependencies":{"zod":"^3.23.8"}}
+          EOF
+          cat > "$SMOKE_DIR/pnpm-lock.yaml" <<'EOF'
+          lockfileVersion: '9.0'
+          importers:
+            .:
+              dependencies:
+                zod:
+                  specifier: ^3.23.8
+                  version: 3.23.8
+          packages:
+            zod@3.23.8:
+              resolution: {integrity: sha512-smokezod==}
+          snapshots:
+            zod@3.23.8: {}
+          EOF
+          (
+            BIN_EXT=""
+            case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) BIN_EXT=".exe" ;; esac
+            SAGE_SMOKE_BIN="$PWD/target/debug/sage${BIN_EXT}"
+            cd "$SMOKE_DIR"
+            "$SAGE_SMOKE_BIN" workspace init
+            cat > "$SMOKE_DIR/sage-workspace.yaml" <<'YAML'
+          onlyBuiltDependencies:
+            - zod
+          neverBuiltDependencies:
+            - esbuild
+          strictPeerDependencies: true
+          autoInstallPeers: true
+          minimumReleaseAge: 1440
+          saveWorkspaceProtocol: strict
+          YAML
+            "$SAGE_SMOKE_BIN" workspace show
+            "$SAGE_SMOKE_BIN" gate --offline --lockfile pnpm --sarif --sbom
+            cd "$OLDPWD"
+            ../scripts/oss-sweep.sh --offline --sage-bin "$SAGE_SMOKE_BIN"
+          )
+          test -f "$SMOKE_DIR/sage-report.sarif.json"
+          test -f "$SMOKE_DIR/sage-sbom.cdx.json"
+          rm -rf "$SMOKE_DIR" bench-smoke.json
+
+  build-release:
+    name: Build (${{ matrix.target }})
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            artifact: sage-linux-x86_64.tar.gz
+            bin: sage
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+            artifact: sage-linux-aarch64.tar.gz
+            bin: sage
+            cross: true
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            artifact: sage-darwin-x86_64.tar.gz
+            bin: sage
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            artifact: sage-darwin-aarch64.tar.gz
+            bin: sage
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact: sage-windows-x86_64.zip
+            bin: sage.exe
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Install cross-compilation linker (Linux ARM64)
+        if: matrix.cross
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu
+          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> $GITHUB_ENV
+      - name: Build release binary
+        working-directory: backend/sage-rust
+        run: cargo build --release --target ${{ matrix.target }}
+      - name: Package Unix tarball
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp "backend/sage-rust/target/${{ matrix.target }}/release/${{ matrix.bin }}" "dist/${{ matrix.bin }}"
+          chmod +x "dist/${{ matrix.bin }}"
+          tar -czf "dist/${{ matrix.artifact }}" -C dist "${{ matrix.bin }}"
+          rm "dist/${{ matrix.bin }}"
+      - name: Package Windows zip
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "backend/sage-rust/target/${{ matrix.target }}/release/${{ matrix.bin }}" "dist/${{ matrix.bin }}"
+          Compress-Archive -Path "dist/${{ matrix.bin }}" -DestinationPath "dist/${{ matrix.artifact }}" -Force
+          Remove-Item "dist/${{ matrix.bin }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/${{ matrix.artifact }}
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: build-release
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Generate SHA256SUMS
+        working-directory: dist
+        run: sha256sum * > SHA256SUMS.txt
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: dist/*
