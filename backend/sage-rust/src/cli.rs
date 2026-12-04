@@ -5,7 +5,7 @@ use clap_complete::Shell;
 #[command(
     name = "sage",
     version,
-    about = "A fast, content-addressable JavaScript package manager written in Rust",
+    about = "A fast, content-addressable JavaScript package manager written in Rust\nAuthored by Witness Musonza the CreativeSage",
     after_help = "Popular shortcuts:\n  sage i [pkg...]          Install dependencies or add packages (alias for install / add)\n  sage rm <pkg...>         Remove packages (alias for remove)\n  sage up [pkg...]         Update packages (alias for update)\n  sage <file.ts> [args]    Execute a TypeScript or JavaScript file directly without tsx/ts-node\n  sage build [entry]       Bundle JS/TS/CSS assets with minification & sourcemaps\n  sage create monorepo <n> Scaffold a full multi-package monorepo with sage-workspace.yaml\n  sage dev [--port <n>]    Run package.json \"dev\" script directly (also works for start, preview, or any script)\n  sage t [filter]          Run tests (alias for test)\n  sage r <script> [args]   Run a package.json script (alias for run)\n  sage registry serve      Serve ~/.sage/store/v1 as an offline npm registry mirror\n  sage x <cmd> [args...]   Execute binary with node_modules/.bin in PATH (alias for exec)"
 )]
 pub struct Cli {
@@ -27,12 +27,16 @@ pub enum Commands {
         #[arg(short, long)]
         yes: bool,
     },
-    /// Scaffold templates such as a full multi-package monorepo (`sage create monorepo <name>`)
+    /// Scaffold a project: `sage create monorepo <name>` or `sage create next-app@latest my-app`
+    /// For framework scaffolding, runs `create-<kind>` via dlx (e.g. create-next-app, create-vite, @nuxt/cli, @angular/cli, create-vue)
     Create {
-        /// Template kind (e.g., monorepo)
+        /// Template kind or package (e.g., monorepo, next-app@latest, vite@latest, nuxt@latest, vue@latest)
         kind: String,
-        /// Optional target directory / monorepo name
+        /// Optional target directory / project name
         name: Option<String>,
+        /// Extra args passed to the scaffolder after `--`
+        #[arg(last = true)]
+        extra: Vec<String>,
     },
     /// Bundle TypeScript, JavaScript, and CSS entrypoints for production
     #[command(alias = "bundle")]

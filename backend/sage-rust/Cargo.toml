@@ -2,7 +2,7 @@
 name = "sage-pm"
 version = "0.1.0"
 edition = "2021"
-description = "A fast, content-addressable JavaScript package manager written in Rust."
+description = "A fast, content-addressable JavaScript package manager written in Rust. Authored by Witness Musonza the CreativeSage."
 repository = "https://github.com/musonzahw/sage"
 license = "MIT"
 readme = "README.md"

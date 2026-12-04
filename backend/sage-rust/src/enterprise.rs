@@ -1476,9 +1476,34 @@ fn generate_dir_unified_diff(orig_dir: &Path, edit_dir: &Path) -> Result<String>
 pub async fn run_dlx(spec: &str, args: &[String], client: &RegistryClient) -> Result<()> {
     let (name, range) = crate::resolver::parse_package_spec(spec);
     let meta = client.fetch_package(&name).await?;
-    let ver = range
-        .or_else(|| meta.dist_tags.get("latest").cloned())
-        .ok_or_else(|| anyhow::anyhow!("No version found for {}", name))?;
+
+    // Resolve dist-tag (e.g. "latest") or fall back to the "latest" dist-tag
+    let ver = {
+        let raw = range
+            .or_else(|| meta.dist_tags.get("latest").cloned())
+            .ok_or_else(|| anyhow::anyhow!("No version found for {}", name))?;
+        // If raw looks like a dist-tag (not a semver), resolve it
+        if meta.versions.contains_key(&raw) {
+            raw
+        } else if let Some(resolved) = meta.dist_tags.get(&raw) {
+            resolved.clone()
+        } else {
+            // Try semver best-match
+            use semver::VersionReq;
+            if let Ok(req) = VersionReq::parse(&raw) {
+                meta.versions
+                    .keys()
+                    .filter_map(|v| semver::Version::parse(v).ok().map(|sv| (v, sv)))
+                    .filter(|(_, sv)| req.matches(sv))
+                    .max_by(|(_, a), (_, b)| a.cmp(b))
+                    .map(|(k, _)| k.clone())
+                    .ok_or_else(|| anyhow::anyhow!("No version matching '{}' for {}", raw, name))?
+            } else {
+                anyhow::bail!("Cannot resolve version '{}' for package {}", raw, name);
+            }
+        }
+    };
+
     let ver_meta = meta
         .versions
         .get(&ver)
