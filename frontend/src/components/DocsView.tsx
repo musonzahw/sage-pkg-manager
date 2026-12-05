@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Check, Copy, Play, Search, Terminal } from 'lucide-react';
+import { MotionConfig, motion } from 'motion/react';
 
 interface DocsViewProps {
   onTryCommand: (command: string) => void;
@@ -55,7 +56,15 @@ const INSTALL_OPTIONS: Record<
   },
 };
 
-const SOURCE_BUILD_STEPS = [
+const SOURCE_BUILD_STEPS: Array<{
+  step: string;
+  title: string;
+  description: string;
+  command: string;
+  altCommand?: string;
+  verify: string;
+  warning?: { title: string; fix: string; fixCommand: string };
+}> = [
   {
     step: '01',
     title: 'Install the Rust toolchain',
@@ -68,9 +77,14 @@ const SOURCE_BUILD_STEPS = [
     step: '02',
     title: 'Satisfy the linker requirement',
     description:
-      'The default MSVC toolchain needs link.exe from Visual Studio Build Tools (~2 GB, check "Desktop development with C++"). The lighter alternative (~150 MB) is the GNU toolchain, which bundles its own MinGW linker and needs nothing else.',
+      'The default MSVC toolchain needs link.exe from Visual Studio Build Tools (~2 GB, "Desktop development with C++"). The lighter alternative (~150 MB) is the GNU toolchain, which bundles its own MinGW linker — install it with the two commands below.',
     command: 'rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal\nrustup default stable-x86_64-pc-windows-gnu',
     verify: 'rustc --version',
+    warning: {
+      title: '⚠️ GNU toolchain — dlltool issue on Windows',
+      fix: 'The bundled dlltool.exe inside the Rust GNU toolchain may fail with "CreateProcess" or "dlltool could not create import library" errors. This happens because the bundled binary needs MinGW runtime DLLs that are not present on a bare Windows install. Fix: install the full MinGW-w64 toolchain from Chocolatey (~100 MB). Open a new terminal afterwards so C:\\ProgramData\\mingw64\\mingw64\\bin is on PATH, then retry the build.',
+      fixCommand: 'choco install mingw -y',
+    },
   },
   {
     step: '03',
@@ -192,6 +206,36 @@ const COMMAND_REFERENCE: CommandRefItem[] = [
     tryable: false,
   },
   {
+    command: 'sage create next-app@latest <name>',
+    category: 'monorepo',
+    summary: 'Scaffold a new Next.js project using create-next-app. Runs the official scaffolder via dlx.',
+    tryable: false,
+  },
+  {
+    command: 'sage create vite@latest <name> -- --template react',
+    category: 'monorepo',
+    summary: 'Scaffold a Vite project with any template (react, react-ts, vue, svelte, solid, lit, vanilla). Extra args after -- are forwarded to create-vite.',
+    tryable: false,
+  },
+  {
+    command: 'sage create nuxt@latest <name>',
+    category: 'monorepo',
+    summary: 'Scaffold a new Nuxt 3 application using the official Nuxt scaffolder.',
+    tryable: false,
+  },
+  {
+    command: 'sage create vue@latest <name>',
+    category: 'monorepo',
+    summary: 'Scaffold a new Vue 3 project using create-vue with TypeScript, Router, and Pinia options.',
+    tryable: false,
+  },
+  {
+    command: 'sage create @angular/cli@latest <name>',
+    category: 'monorepo',
+    summary: 'Scaffold a new Angular workspace using the Angular CLI. Scoped packages (starting with @) are used as-is.',
+    tryable: false,
+  },
+  {
     command: 'sage dev [--port <n>] | sage ps | sage stop <id|port>',
     category: 'monorepo',
     summary: 'Launch and manage background dev servers (e.g. ports 5173, 5000, 4173) with live stdout/stderr log streaming.',
@@ -216,9 +260,9 @@ const COMMAND_REFERENCE: CommandRefItem[] = [
     tryable: true,
   },
   {
-    command: 'sage dlx | sage x <cmd/pkg> [args...]',
+    command: 'sage dlx | sage x <pkg[@version]> [args...]',
     category: 'monorepo',
-    summary: 'Execute a local node_modules/.bin binary (`sage x`) or an ephemeral npm package (`sage dlx`).',
+    summary: 'Execute a local node_modules/.bin binary (sage x) or an ephemeral npm package without installing it (sage dlx). Resolves dist-tags like @latest automatically.',
     tryable: false,
   },
   {
@@ -317,10 +361,13 @@ export function DocsView({ onTryCommand }: DocsViewProps) {
   const [platform, setPlatform] = useState<InstallPlatform>('unix');
   const [category, setCategory] = useState<CommandCategory>('all');
   const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const PAGE_SIZE = 8;
 
   const activeInstall = INSTALL_OPTIONS[platform];
 
   const filteredCommands = useMemo(() => {
+    setPage(1);
     const q = search.trim().toLowerCase();
     return COMMAND_REFERENCE.filter((item) => {
       if (category !== 'all' && item.category !== category) return false;
@@ -332,10 +379,20 @@ export function DocsView({ onTryCommand }: DocsViewProps) {
     });
   }, [category, search]);
 
+  const totalPages = Math.ceil(filteredCommands.length / PAGE_SIZE);
+  const pagedCommands = filteredCommands.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+  const revealProps = {
+    initial: { opacity: 0, y: 18 },
+    whileInView: { opacity: 1, y: 0 },
+    viewport: { once: true, amount: 0.12 },
+    transition: { duration: 0.45, ease: 'easeOut' as const },
+  };
+
   return (
-    <div className="space-y-8">
+    <MotionConfig reducedMotion="user">
+      <div className="space-y-8">
       {/* Header / Overview */}
-      <section className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6">
+      <motion.section {...revealProps} className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6">
         <div className="flex flex-wrap items-start justify-between gap-6">
           <div className="max-w-2xl space-y-2">
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
@@ -364,10 +421,10 @@ export function DocsView({ onTryCommand }: DocsViewProps) {
             </button>
           </div>
         </div>
-      </section>
+      </motion.section>
 
       {/* Section 1: Install CLI */}
-      <section className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+      <motion.section {...revealProps} className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
         <div className="border-b border-slate-200 dark:border-slate-800 px-6 py-4 flex flex-wrap items-center justify-between gap-4">
           <div>
             <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
@@ -440,10 +497,10 @@ export function DocsView({ onTryCommand }: DocsViewProps) {
             </div>
           </div>
         </div>
-      </section>
+      </motion.section>
 
       {/* Section 2: Build from Source (Installation Steps) */}
-      <section className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+      <motion.section {...revealProps} className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
         <div className="border-b border-slate-200 dark:border-slate-800 px-6 py-4 flex flex-wrap items-center justify-between gap-4">
           <div>
             <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
@@ -503,6 +560,19 @@ export function DocsView({ onTryCommand }: DocsViewProps) {
                   </span>
                 )}
               </div>
+
+              {'warning' in item && item.warning && (
+                <div className="ml-7 mt-2 rounded-md border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 px-4 py-3 space-y-2">
+                  <p className="text-xs font-semibold text-amber-800 dark:text-amber-300">{item.warning.title}</p>
+                  <p className="text-xs leading-relaxed text-amber-700 dark:text-amber-400">{item.warning.fix}</p>
+                  <div className="flex items-center gap-2">
+                    <code className="rounded-md bg-amber-100 dark:bg-amber-900/50 px-3 py-1.5 text-xs font-mono text-amber-900 dark:text-amber-200">
+                      {item.warning.fixCommand}
+                    </code>
+                    <CopyButton text={item.warning.fixCommand} label="Copy fix" />
+                  </div>
+                </div>
+              )}
             </div>
           ))}
         </div>
@@ -516,10 +586,10 @@ export function DocsView({ onTryCommand }: DocsViewProps) {
             The release workflow runs the full test suite on Linux, macOS, and Windows, then publishes platform archives with SHA256SUMS.txt.
           </p>
         </div>
-      </section>
+      </motion.section>
 
       {/* Section 3: Quickstart Workflow */}
-      <section className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+      <motion.section {...revealProps} className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
         <div className="border-b border-slate-200 dark:border-slate-800 px-6 py-4">
           <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
             03. Quickstart: Run Sage in a project
@@ -566,10 +636,10 @@ export function DocsView({ onTryCommand }: DocsViewProps) {
             </div>
           ))}
         </div>
-      </section>
+      </motion.section>
 
       {/* Section 3: Run Local Workbench + GitHub Action */}
-      <section className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
+      <motion.section {...revealProps} className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
         <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 flex flex-col justify-between space-y-4">
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-3">
@@ -605,17 +675,17 @@ export function DocsView({ onTryCommand }: DocsViewProps) {
             <code>{CI_ACTION_SNIPPET}</code>
           </pre>
         </div>
-      </section>
+      </motion.section>
 
       {/* Section 4: Filterable Command Reference */}
-      <section className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+      <motion.section {...revealProps} className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
         <div className="border-b border-slate-200 dark:border-slate-800 px-6 py-4 flex flex-wrap items-center justify-between gap-4">
           <div>
             <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
               06. CLI Command Reference
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-              Showing {filteredCommands.length} of {COMMAND_REFERENCE.length} commands
+              Showing {(page - 1) * PAGE_SIZE + 1}–{Math.min(page * PAGE_SIZE, filteredCommands.length)} of {filteredCommands.length} commands
             </p>
           </div>
 
@@ -679,6 +749,7 @@ export function DocsView({ onTryCommand }: DocsViewProps) {
             </button>
           </div>
         ) : (
+          <div>
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
@@ -689,7 +760,7 @@ export function DocsView({ onTryCommand }: DocsViewProps) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
-                {filteredCommands.map((item) => (
+                {pagedCommands.map((item) => (
                   <tr
                     key={item.command}
                     className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
@@ -720,8 +791,65 @@ export function DocsView({ onTryCommand }: DocsViewProps) {
               </tbody>
             </table>
           </div>
+          {totalPages > 1 && (
+            <div className="border-t border-slate-200 dark:border-slate-800 px-6 py-3 flex items-center justify-between gap-4">
+              <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                Page {page} of {totalPages}
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setPage(1)}
+                  disabled={page === 1}
+                  className="rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+                >
+                  «
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPage(p => Math.max(1, p - 1))}
+                  disabled={page === 1}
+                  className="rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+                >
+                  ‹ Prev
+                </button>
+                {Array.from({ length: totalPages }, (_, i) => i + 1).map(n => (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => setPage(n)}
+                    className={`rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                      n === page
+                        ? 'border-emerald-600 bg-emerald-600 text-white'
+                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    {n}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setPage(p => Math.min(totalPages, p + 1))}
+                  disabled={page === totalPages}
+                  className="rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+                >
+                  Next ›
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPage(totalPages)}
+                  disabled={page === totalPages}
+                  className="rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+                >
+                  »
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
         )}
-      </section>
-    </div>
+      </motion.section>
+      </div>
+    </MotionConfig>
   );
 }
